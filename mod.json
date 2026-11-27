@@ -1,6 +1,6 @@
 {
   "name": "assistant",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "description": "Assistant: answers questions by running EiN's commands for the user, with what the installed modules offer it",
   "license": "MIT",
   "coreApi": "^0.15.47",
@@ -66,7 +66,7 @@
         "type": "secret",
         "default": "",
         "label": "Language model key",
-        "description": "The bearer key the provider expects, sent only to the language model address above. Unset when the server needs none. No shell sees it, and nothing shows it once it is set.",
+        "description": "The bearer key the language model expects, sent only to the language model address above: this machine's model takes the one its installation made, a provider its own. Unset when the server needs none. No shell sees it, and nothing shows it once it is set.",
         "group": "Assistant",
         "restarts": [
           "llm-link"

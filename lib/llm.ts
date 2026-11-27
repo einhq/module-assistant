@@ -7,8 +7,8 @@
  *
  *   CFG_LLM_URL    the API's base, without `/v1` (default http://127.0.0.1:8190)
  *   CFG_LLM_MODEL  the model to ask for (llama.cpp serves the one it loaded, whatever this says)
- *   CFG_LLM_KEY    a bearer key, for a provider that wants one; a secret, sent only to the system's
- *                  own CFG_LLM_URL
+ *   CFG_LLM_KEY    the bearer key the service wants: ours takes the one its installation made, a
+ *                  provider its own; a secret, sent only to the system's own CFG_LLM_URL
  *   CFG_LLM_THINKING  1 or 0: think before answering, or not, overriding the server's default. Sent
  *                  as llama.cpp's `chat_template_kwargs`, so only for a server that reads it; unset,
  *                  nothing is sent and the server decides

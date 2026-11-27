@@ -105,12 +105,10 @@ export default function LanguageModelSettings() {
     setDraft({ ...draft, ...next });
   };
 
-  // A key goes only where it was given for: a new service without its own would be sent the old one.
-  const keyFromDeployment = key.source === 'environment';
+  // The installation's key goes only to the address its .env names (`serviceKey`), so another
+  // service chosen here is sent no key unless it is given one.
   const blocked = ours && provider?.source === 'environment'
     ? `The installation names ${provider.value} in its .env; this machine's model answers once that is removed.`
-    : !ours && !sameService && keyFromDeployment && !draft.key
-    ? "The key in the installation's .env belongs to the service it names there; give this one its own key."
     : !ours && (!draft.provider.trim() || !draft.url.trim() || !draft.model.trim())
     ? 'Name the service, its address and the model.'
     : preset && !draft.key && !(sameService && keySet)
