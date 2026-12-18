@@ -7,7 +7,8 @@
       "icon": "message-circle",
       "to": "/chat",
       "order": 20,
-      "shortcut": "alt+C"
+      "shortcut": "alt+C",
+      "writes": true
     }
   ],
   "topbar": [
@@ -18,7 +19,8 @@
       "action": {
         "drawer": "/chat"
       },
-      "order": 10
+      "order": 10,
+      "writes": true
     }
   ],
   "panels": [
