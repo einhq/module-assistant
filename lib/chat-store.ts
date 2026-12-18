@@ -5,9 +5,14 @@
  * every log entry is one user or assistant message. Keeping conversations in
  * separate logs makes deletion, listing and concurrent chats independent while
  * preserving the append-only history of each conversation.
+ *
+ * A message stored while a private group was on (`group-use`) may say or show private media, so it
+ * records those groups (`StoredChatMessage.privateGids`) and is read only while they are all on
+ * again: with one off, the chat is read without it, by the drawer and the model alike, and a title
+ * taken from it reads `New chat`.
  */
 
-import type { Command, Node, ResourceHandleIf } from '@ein/client';
+import { type Access, type Command, type Node, privateGidsOn, type ResourceHandleIf } from '@ein/client';
 import type { AssistantProposal, CommandResult, ProposalOutcome } from './reply.ts';
 import type { ChatMessage, ChatSummary, StoredChatMessage } from './api.ts';
 export type { StoredChatMessage } from './api.ts';
@@ -16,6 +21,8 @@ const CHATS_DIRECTORY = '.chats';
 const CHAT_TITLE_ATTR = 'chatTitle';
 const CHAT_UPDATED_AT_ATTR = 'chatUpdatedAt';
 const CHAT_MESSAGE_COUNT_ATTR = 'chatMessageCount';
+/** The private groups that were on when the title was taken from the first message, as `StoredChatMessage.privateGids`. */
+const CHAT_TITLE_PRIVATE_GIDS_ATTR = 'chatTitlePrivateGids';
 /** What the model is given before the conversation: see `ModelContext`. */
 const CHAT_MODEL_CONTEXT_ATTR = 'chatModelContext';
 
@@ -50,12 +57,17 @@ const chatPath = (cmd: Command, id: string): string => `${chatsPath(cmd)}/${asse
 
 const isoFromTimestamp = (timestamp: number): string => new Date(timestamp).toISOString();
 
-const summaryFromNode = (id: string, node: Node): ChatSummary => {
+/** Whether `access` has on every private group of `privateGids`, which were on when something was stored: it may read it now. */
+const readsNow = (access: Access, privateGids: unknown): boolean => !Array.isArray(privateGids) || privateGids.every((gid) => access.gids.includes(gid));
+
+/** The chat `id` as `access` lists it. */
+const summaryFromNode = (id: string, node: Node, access: Access): ChatSummary => {
   const createdAt = isoFromTimestamp(node.props.birthtime.timestamp);
   const updatedAt = typeof node.attrs[CHAT_UPDATED_AT_ATTR] === 'string' ? node.attrs[CHAT_UPDATED_AT_ATTR] : isoFromTimestamp(node.props.modtime.timestamp);
+  const title = node.attrs[CHAT_TITLE_ATTR];
   return {
     id,
-    title: typeof node.attrs[CHAT_TITLE_ATTR] === 'string' && node.attrs[CHAT_TITLE_ATTR].trim() ? node.attrs[CHAT_TITLE_ATTR] : 'New chat',
+    title: typeof title === 'string' && title.trim() && readsNow(access, node.attrs[CHAT_TITLE_PRIVATE_GIDS_ATTR]) ? title : 'New chat',
     createdAt,
     updatedAt,
     messageCount: typeof node.attrs[CHAT_MESSAGE_COUNT_ATTR] === 'number' ? node.attrs[CHAT_MESSAGE_COUNT_ATTR] : 0,
@@ -92,7 +104,7 @@ export const listChats = async (cmd: Command): Promise<ChatSummary[]> => {
   const entries = await cmd.sys.vfs.children(cmd.access, parent);
   return entries
     .filter((entry) => entry.node.type === 'log' && CHAT_ID.test(entry.name))
-    .map((entry) => summaryFromNode(entry.name, entry.node))
+    .map((entry) => summaryFromNode(entry.name, entry.node, cmd.access))
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 };
 
@@ -109,9 +121,10 @@ export const createChat = async (cmd: Command): Promise<ChatSummary> => {
       [CHAT_MESSAGE_COUNT_ATTR]: 0,
     },
   });
-  return summaryFromNode(id, node);
+  return summaryFromNode(id, node, cmd.access);
 };
 
+/** The chat `id` and its messages, those stored while a private group now off was on left out. */
 export const readChat = async (cmd: Command, id: string): Promise<{ chat: ChatSummary; messages: ChatMessage[] }> => {
   const path = chatPath(cmd, id);
   const node = await cmd.sys.vfs.get(cmd.access, path);
@@ -124,12 +137,13 @@ export const readChat = async (cmd: Command, id: string): Promise<{ chat: ChatSu
       const entries = await handle.readEntries(Math.min(READ_BATCH, MAX_MESSAGES - messages.length));
       if (entries.length === 0) break;
       for (const entry of entries) {
-        if (validMessage(entry.data)) messages.push({ ...entry.data, id: String(entry.id), timestamp: entry.createdAt.toISOString() });
+        if (!validMessage(entry.data) || !readsNow(cmd.access, entry.data.privateGids)) continue;
+        messages.push({ ...entry.data, id: String(entry.id), timestamp: entry.createdAt.toISOString() });
       }
       if (entries.length < READ_BATCH) break;
     }
     settleProposals(messages);
-    return { chat: summaryFromNode(id, node), messages };
+    return { chat: summaryFromNode(id, node, cmd.access), messages };
   } finally {
     await handle.close();
   }
@@ -244,32 +258,37 @@ export const settleProposal = async (
   return { ...message, id: appended.id, timestamp: appended.timestamp };
 };
 
+/** Append `message` to the chat `id`, with the private groups on in `cmd.access` (`StoredChatMessage.privateGids`). */
 export const appendChatMessage = async (cmd: Command, id: string, message: StoredChatMessage): Promise<{ id: string; timestamp: string; chat: ChatSummary }> => {
   if (!validMessage(message)) throw new Error('chat message must have a role and content');
   const path = chatPath(cmd, id);
   const node = await cmd.sys.vfs.get(cmd.access, path);
   if (node.type !== 'log') throw new Error(`chat is not a log: ${id}`);
 
+  const { privateGids: _, ...rest } = message;
+  const privateGids = privateGidsOn(cmd.access);
+  const stored: StoredChatMessage = privateGids.length ? { ...rest, privateGids } : rest;
   const timestamp = new Date();
   const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'a' });
   let entryId: number;
   try {
     if (!isChatLogHandle(handle)) throw new Error(`chat is not a log: ${id}`);
-    entryId = await handle.appendAt(message, timestamp);
+    entryId = await handle.appendAt(stored, timestamp);
   } finally {
     await handle.close();
   }
 
   const count = typeof node.attrs[CHAT_MESSAGE_COUNT_ATTR] === 'number' ? node.attrs[CHAT_MESSAGE_COUNT_ATTR] + 1 : 1;
-  const title = count === 1 && message.role === 'user' ? titleFromMessage(message.content) : summaryFromNode(id, node).title;
+  const titled = count === 1 && message.role === 'user';
   const updated = await cmd.sys.vfs.update(cmd.access, path, {
     attrs: {
-      [CHAT_TITLE_ATTR]: title,
+      ...(titled ? { [CHAT_TITLE_ATTR]: titleFromMessage(message.content) } : {}),
+      ...(titled && privateGids.length ? { [CHAT_TITLE_PRIVATE_GIDS_ATTR]: privateGids } : {}),
       [CHAT_UPDATED_AT_ATTR]: timestamp.toISOString(),
       [CHAT_MESSAGE_COUNT_ATTR]: count,
     },
   });
-  return { id: String(entryId), timestamp: timestamp.toISOString(), chat: summaryFromNode(id, updated) };
+  return { id: String(entryId), timestamp: timestamp.toISOString(), chat: summaryFromNode(id, updated, cmd.access) };
 };
 
 /**

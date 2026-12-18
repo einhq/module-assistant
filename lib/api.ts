@@ -187,6 +187,12 @@ export type AssistantLive = {
 export type StoredChatMessage = {
   role: 'user' | 'assistant';
   content: string;
+  /**
+   * The private groups that were on (`group-use`) when it was stored, absent when none was: what it
+   * says and shows may be private media, so it is read, shown and replayed to the model only while
+   * every one of them is on.
+   */
+  privateGids?: number[];
   [key: string]: unknown;
 };
 

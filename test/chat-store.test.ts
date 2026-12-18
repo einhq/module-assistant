@@ -1,10 +1,16 @@
-import { assertEquals, assertMatch } from '@std/assert';
-import { ADMIN_ACCESS, createTestContext, type ShellClient } from '@ein/testing';
+/**
+ * The chat logs: one private log per chat under the user's home, listed, read and deleted, with the
+ * title taken from the first question; and what was stored while a private group was on read,
+ * listed and replayed to the model only while it is on again.
+ */
+
+import { assert, assertEquals, assertMatch } from '@std/assert';
+import { ADMIN_ACCESS, createTestContext, type ShellClient, testCommands } from '@ein/testing';
 import type { AssistantReply } from '../lib/reply.ts';
 import { startStubLlm } from './stub-llm.ts';
 
 type WireSummary = { id: string; title: string; createdAt: string; updatedAt: string; messageCount: number };
-type WireMessage = { id: string; role: 'user' | 'assistant'; content: string; timestamp: string };
+type WireMessage = { id: string; role: 'user' | 'assistant'; content: string; timestamp: string; privateGids?: number[] };
 
 const testCtx = createTestContext({ modules: ['assistant'], boot: true });
 let client: ShellClient;
@@ -87,6 +93,55 @@ Deno.test({
     const directory = await vfs.get(ADMIN_ACCESS, '/home/anna/.chats');
     assertEquals([directory.props.uid, directory.props.gid, directory.props.mode], [4000, 4000, 0o700]);
   } finally {
+    for (const client of clients) await client.close();
+    await testCtx.teardown();
+  }
+});
+
+Deno.test({
+  name: 'what a chat stored while a private group was on is read, listed and replayed only while it is on',
+  sanitizeResources: false,
+  sanitizeOps: false,
+}, async () => {
+  await testCtx.setup();
+  const admin = await testCtx.server.createShellClient();
+  const clients: ShellClient[] = [admin];
+  const model = startStubLlm(() => ({ tool: 'final_answer', args: { answer: 'Here they are' } }));
+  try {
+    await testCommands(admin).shouldSucceed(
+      'group-create hidden --gid 7501 --private && user-create anna --uid 4000 && user-passwd anna --new-password hunter2 && group-add-member hidden anna',
+    );
+    const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'hunter2' });
+    clients.push(anna);
+    const as = testCommands(anna);
+    const { chat } = await anna.execJson<{ chat: WireSummary }>('assistant-chat create');
+    const read = () => anna.execJson<{ chat: WireSummary; messages: WireMessage[] }>(`assistant-chat read ${chat.id}`);
+    const ask = (question: string) => anna.execJson<AssistantReply>(`CFG_LLM_URL=${model.url} assistant-ask --chat ${chat.id} --context '{}' ${shq(question)}`);
+    const contents = (messages: WireMessage[]) => messages.map((message) => message.content);
+
+    await as.shouldSucceed('group-use hidden --password=hunter2');
+    await ask('Show the pictures from the cabin');
+    const on = await read();
+    assertEquals([on.chat.title, contents(on.messages)], ['Show the pictures from the cabin', ['Show the pictures from the cabin', 'Here they are']]);
+    assertEquals(on.messages.map((message) => message.privateGids), [[7501], [7501]]);
+
+    await as.shouldSucceed('group-use --off hidden');
+    const off = await read();
+    assertEquals([off.chat.title, off.chat.messageCount, off.messages], ['New chat', 2, []]);
+    assertEquals((await anna.execJson<{ chats: WireSummary[] }>('assistant-chat list')).chats.map((each) => each.title), ['New chat']);
+    await ask('What day is it?');
+    const sent = JSON.stringify(model.requests.at(-1)!.messages);
+    assert(!sent.includes('the cabin'), 'the model is sent the turn made while the group was on');
+    const after = await read();
+    assertEquals([after.chat.title, contents(after.messages)], ['New chat', ['What day is it?', 'Here they are']]);
+    assertEquals(after.messages.map((message) => message.privateGids), [undefined, undefined]);
+
+    await as.shouldSucceed('group-use hidden --password=hunter2');
+    const again = await read();
+    assertEquals(again.chat.title, 'Show the pictures from the cabin');
+    assertEquals(contents(again.messages), ['Show the pictures from the cabin', 'Here they are', 'What day is it?', 'Here they are']);
+  } finally {
+    await model.close();
     for (const client of clients) await client.close();
     await testCtx.teardown();
   }
