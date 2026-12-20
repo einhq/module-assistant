@@ -188,11 +188,10 @@ export type StoredChatMessage = {
   role: 'user' | 'assistant';
   content: string;
   /**
-   * The private groups that were on (`group-use`) when it was stored, absent when none was: what it
-   * says and shows may be private media, so it is read, shown and replayed to the model only while
-   * every one of them is on.
+   * Set when it was stored while hidden things showed (`hidden on`): what it says and shows may be
+   * hidden media, so it is read, shown and replayed to the model only while they show again.
    */
-  privateGids?: number[];
+  hidden?: true;
   [key: string]: unknown;
 };
 

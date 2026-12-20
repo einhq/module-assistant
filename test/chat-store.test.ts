@@ -10,7 +10,7 @@ import type { AssistantReply } from '../lib/reply.ts';
 import { startStubLlm } from './stub-llm.ts';
 
 type WireSummary = { id: string; title: string; createdAt: string; updatedAt: string; messageCount: number };
-type WireMessage = { id: string; role: 'user' | 'assistant'; content: string; timestamp: string; privateGids?: number[] };
+type WireMessage = { id: string; role: 'user' | 'assistant'; content: string; timestamp: string; hidden?: true };
 
 const testCtx = createTestContext({ modules: ['assistant'], boot: true });
 let client: ShellClient;
@@ -99,7 +99,7 @@ Deno.test({
 });
 
 Deno.test({
-  name: 'what a chat stored while a private group was on is read, listed and replayed only while it is on',
+  name: 'what a chat stored while hidden things showed is read, listed and replayed only while they show',
   sanitizeResources: false,
   sanitizeOps: false,
 }, async () => {
@@ -109,7 +109,7 @@ Deno.test({
   const model = startStubLlm(() => ({ tool: 'final_answer', args: { answer: 'Here they are' } }));
   try {
     await testCommands(admin).shouldSucceed(
-      'group-create hidden --gid 7501 --private && user-create anna --uid 4000 && user-passwd anna --new-password hunter2 && group-add-member hidden anna',
+      'user-create anna --uid 4000 && user-passwd anna --new-password hunter2',
     );
     const anna = await testCtx.server.createShellClient({ username: 'anna', password: 'hunter2' });
     clients.push(anna);
@@ -119,24 +119,24 @@ Deno.test({
     const ask = (question: string) => anna.execJson<AssistantReply>(`CFG_LLM_URL=${model.url} assistant-ask --chat ${chat.id} --context '{}' ${shq(question)}`);
     const contents = (messages: WireMessage[]) => messages.map((message) => message.content);
 
-    await as.shouldSucceed('group-use hidden --password=hunter2');
+    await as.shouldSucceed('hidden on --password=hunter2');
     await ask('Show the pictures from the cabin');
     const on = await read();
     assertEquals([on.chat.title, contents(on.messages)], ['Show the pictures from the cabin', ['Show the pictures from the cabin', 'Here they are']]);
-    assertEquals(on.messages.map((message) => message.privateGids), [[7501], [7501]]);
+    assertEquals(on.messages.map((message) => message.hidden), [true, true]);
 
-    await as.shouldSucceed('group-use --off hidden');
+    await as.shouldSucceed('hidden off');
     const off = await read();
     assertEquals([off.chat.title, off.chat.messageCount, off.messages], ['New chat', 2, []]);
     assertEquals((await anna.execJson<{ chats: WireSummary[] }>('assistant-chat list')).chats.map((each) => each.title), ['New chat']);
     await ask('What day is it?');
     const sent = JSON.stringify(model.requests.at(-1)!.messages);
-    assert(!sent.includes('the cabin'), 'the model is sent the turn made while the group was on');
+    assert(!sent.includes('the cabin'), 'the model is sent the turn made while hidden things showed');
     const after = await read();
     assertEquals([after.chat.title, contents(after.messages)], ['New chat', ['What day is it?', 'Here they are']]);
-    assertEquals(after.messages.map((message) => message.privateGids), [undefined, undefined]);
+    assertEquals(after.messages.map((message) => message.hidden), [undefined, undefined]);
 
-    await as.shouldSucceed('group-use hidden --password=hunter2');
+    await as.shouldSucceed('hidden on --password=hunter2');
     const again = await read();
     assertEquals(again.chat.title, 'Show the pictures from the cabin');
     assertEquals(contents(again.messages), ['Show the pictures from the cabin', 'Here they are', 'What day is it?', 'Here they are']);

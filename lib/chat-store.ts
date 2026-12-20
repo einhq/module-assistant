@@ -6,13 +6,13 @@
  * separate logs makes deletion, listing and concurrent chats independent while
  * preserving the append-only history of each conversation.
  *
- * A message stored while a private group was on (`group-use`) may say or show private media, so it
- * records those groups (`StoredChatMessage.privateGids`) and is read only while they are all on
- * again: with one off, the chat is read without it, by the drawer and the model alike, and a title
- * taken from it reads `New chat`.
+ * A message stored while hidden things showed (`hidden on`) may say or show hidden media, so it is
+ * marked so (`StoredChatMessage.hidden`) and read only while they show again: with them hidden, the
+ * chat is read without it, by the drawer and the model alike, and a title taken from it reads
+ * `New chat`.
  */
 
-import { type Access, type Command, type Node, privateGidsOn, type ResourceHandleIf } from '@ein/client';
+import { type Access, type Command, type Node, type ResourceHandleIf } from '@ein/client';
 import type { AssistantProposal, CommandResult, ProposalOutcome } from './reply.ts';
 import type { ChatMessage, ChatSummary, StoredChatMessage } from './api.ts';
 export type { StoredChatMessage } from './api.ts';
@@ -21,8 +21,8 @@ const CHATS_DIRECTORY = '.chats';
 const CHAT_TITLE_ATTR = 'chatTitle';
 const CHAT_UPDATED_AT_ATTR = 'chatUpdatedAt';
 const CHAT_MESSAGE_COUNT_ATTR = 'chatMessageCount';
-/** The private groups that were on when the title was taken from the first message, as `StoredChatMessage.privateGids`. */
-const CHAT_TITLE_PRIVATE_GIDS_ATTR = 'chatTitlePrivateGids';
+/** Set when the title was taken from a first message stored while hidden things showed, as `StoredChatMessage.hidden`. */
+const CHAT_TITLE_HIDDEN_ATTR = 'chatTitleHidden';
 /** What the model is given before the conversation: see `ModelContext`. */
 const CHAT_MODEL_CONTEXT_ATTR = 'chatModelContext';
 
@@ -57,8 +57,8 @@ const chatPath = (cmd: Command, id: string): string => `${chatsPath(cmd)}/${asse
 
 const isoFromTimestamp = (timestamp: number): string => new Date(timestamp).toISOString();
 
-/** Whether `access` has on every private group of `privateGids`, which were on when something was stored: it may read it now. */
-const readsNow = (access: Access, privateGids: unknown): boolean => !Array.isArray(privateGids) || privateGids.every((gid) => access.gids.includes(gid));
+/** Whether `access` may read now what was stored `hidden` (`StoredChatMessage.hidden`): it shows hidden things too, or it was not. */
+const readsNow = (access: Access, hidden: unknown): boolean => hidden !== true || access.seesHidden === true;
 
 /** The chat `id` as `access` lists it. */
 const summaryFromNode = (id: string, node: Node, access: Access): ChatSummary => {
@@ -67,7 +67,7 @@ const summaryFromNode = (id: string, node: Node, access: Access): ChatSummary =>
   const title = node.attrs[CHAT_TITLE_ATTR];
   return {
     id,
-    title: typeof title === 'string' && title.trim() && readsNow(access, node.attrs[CHAT_TITLE_PRIVATE_GIDS_ATTR]) ? title : 'New chat',
+    title: typeof title === 'string' && title.trim() && readsNow(access, node.attrs[CHAT_TITLE_HIDDEN_ATTR]) ? title : 'New chat',
     createdAt,
     updatedAt,
     messageCount: typeof node.attrs[CHAT_MESSAGE_COUNT_ATTR] === 'number' ? node.attrs[CHAT_MESSAGE_COUNT_ATTR] : 0,
@@ -137,7 +137,7 @@ export const readChat = async (cmd: Command, id: string): Promise<{ chat: ChatSu
       const entries = await handle.readEntries(Math.min(READ_BATCH, MAX_MESSAGES - messages.length));
       if (entries.length === 0) break;
       for (const entry of entries) {
-        if (!validMessage(entry.data) || !readsNow(cmd.access, entry.data.privateGids)) continue;
+        if (!validMessage(entry.data) || !readsNow(cmd.access, entry.data.hidden)) continue;
         messages.push({ ...entry.data, id: String(entry.id), timestamp: entry.createdAt.toISOString() });
       }
       if (entries.length < READ_BATCH) break;
@@ -258,16 +258,16 @@ export const settleProposal = async (
   return { ...message, id: appended.id, timestamp: appended.timestamp };
 };
 
-/** Append `message` to the chat `id`, with the private groups on in `cmd.access` (`StoredChatMessage.privateGids`). */
+/** Append `message` to the chat `id`, marked hidden when `cmd.access` shows hidden things (`StoredChatMessage.hidden`). */
 export const appendChatMessage = async (cmd: Command, id: string, message: StoredChatMessage): Promise<{ id: string; timestamp: string; chat: ChatSummary }> => {
   if (!validMessage(message)) throw new Error('chat message must have a role and content');
   const path = chatPath(cmd, id);
   const node = await cmd.sys.vfs.get(cmd.access, path);
   if (node.type !== 'log') throw new Error(`chat is not a log: ${id}`);
 
-  const { privateGids: _, ...rest } = message;
-  const privateGids = privateGidsOn(cmd.access);
-  const stored: StoredChatMessage = privateGids.length ? { ...rest, privateGids } : rest;
+  const { hidden: _, ...rest } = message;
+  const hidden = cmd.access.seesHidden === true;
+  const stored: StoredChatMessage = hidden ? { ...rest, hidden } : rest;
   const timestamp = new Date();
   const handle = await cmd.sys.vfs.open(cmd.access, path, { mode: 'a' });
   let entryId: number;
@@ -283,7 +283,7 @@ export const appendChatMessage = async (cmd: Command, id: string, message: Store
   const updated = await cmd.sys.vfs.update(cmd.access, path, {
     attrs: {
       ...(titled ? { [CHAT_TITLE_ATTR]: titleFromMessage(message.content) } : {}),
-      ...(titled && privateGids.length ? { [CHAT_TITLE_PRIVATE_GIDS_ATTR]: privateGids } : {}),
+      ...(titled && hidden ? { [CHAT_TITLE_HIDDEN_ATTR]: true } : {}),
       [CHAT_UPDATED_AT_ATTR]: timestamp.toISOString(),
       [CHAT_MESSAGE_COUNT_ATTR]: count,
     },
