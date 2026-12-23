@@ -7,6 +7,7 @@
  */
 
 import type { AssistantContext } from './api.ts';
+import { languageOf } from './language.ts';
 
 /** Who is asking, when the account is linked to a person, where their files go, and the system's language. */
 type Asker = {
@@ -43,7 +44,7 @@ export const COMMANDS_PROMPT_PATH = '/etc/assistant-prompt.md';
  */
 export const commandsSystem = (prompt: string, context: Asker): string => {
   const lines = [
-    'Each user message starts with a bracket saying when it was sent and what the app was showing: that is the current time and place; nothing else in the conversation is.',
+    'Each user message starts with a bracket saying when it was sent and what the app was showing: that is the current time and place; nothing else in the conversation is. "reply in" in it names the language the message is written in: write final_answer in that language, unless the message asks for another.',
     '"on screen" in it is the app screen the user has open beside this chat: its name, what it says it shows, how it is set (?tab=family), and the node it is about when it is about one. "This page", "what I am looking at" — Swedish "den här sidan", "det jag tittar på" — mean that screen. A screen is part of the app, not a node: never ls, stat, cat or find its name. Its node, when given, is a path like any other.',
   ];
   if (context.user) {
@@ -65,13 +66,23 @@ export const commandsSystem = (prompt: string, context: Asker): string => {
  * showing. These change with every message, so they travel with it rather than in the system text,
  * which would otherwise differ on every call and never let a session continue. The stamp is made
  * from what the chat log stores (the message's own time), so a rebuilt conversation says exactly
- * what it said the first time.
+ * what it said the first time. The user's own words also say the language to reply in, when they
+ * tell it (`languageOf`); a note from the app (`appNote`) does not.
  */
 export const stampedMessage = (content: string, at: Date, shown: AssistantContext = {}): string => {
+  const language = languageOf(content);
+  return stamp(content, at, [pageOf(shown), shown.lightbox && `open picture ${shown.lightbox}`, language && `reply in ${language}`]);
+};
+
+/** What the app says in the conversation, such as how a proposal went, stamped with when. */
+export const appNote = (content: string, at: Date): string => stamp(content, at, []);
+
+/** `content` after a bracket of when it was said and what else is so. */
+const stamp = (content: string, at: Date, notes: (string | undefined)[]): string => {
   const pad = (n: number) => String(n).padStart(2, '0');
   const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][at.getDay()];
   const when = `${day} ${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  return `[${[when, pageOf(shown), shown.lightbox && `open picture ${shown.lightbox}`].filter(Boolean).join(' · ')}] ${content}`;
+  return `[${[when, ...notes].filter(Boolean).join(' · ')}] ${content}`;
 };
 
 /**

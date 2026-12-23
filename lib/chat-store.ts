@@ -124,7 +124,7 @@ export const createChat = async (cmd: Command): Promise<ChatSummary> => {
   return summaryFromNode(id, node, cmd.access);
 };
 
-/** The chat `id` and its messages, those stored while a private group now off was on left out. */
+/** The chat `id` and its messages, those stored while hidden things showed left out while they do not. */
 export const readChat = async (cmd: Command, id: string): Promise<{ chat: ChatSummary; messages: ChatMessage[] }> => {
   const path = chatPath(cmd, id);
   const node = await cmd.sys.vfs.get(cmd.access, path);

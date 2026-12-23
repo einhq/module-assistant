@@ -152,13 +152,8 @@ const saveCache = async (cmd: Command, byName: Map<string, Embedded>): Promise<v
     const [dirName, fileName] = CACHE_FILE.split('/');
     await cmd.sys.vfs.ensure(cmd.access, 'directory', home, dirName);
     await cmd.sys.vfs.ensure(cmd.access, 'file', `${home}/${dirName}`, fileName, { attrs: { mimetype: 'application/json' } });
-    const handle = await cmd.sys.vfs.open(cmd.access, `${home}/${CACHE_FILE}`, { mode: 'w' });
-    try {
-      const commands = [...byName].map(([name, { text, vector, model }]) => ({ name, text, model, vector: rounded(vector) }));
-      await handle.write(new TextEncoder().encode(JSON.stringify({ commands })));
-    } finally {
-      await handle.close();
-    }
+    const commands = [...byName].map(([name, { text, vector, model }]) => ({ name, text, model, vector: rounded(vector) }));
+    await cmd.sys.vfs.rewrite(cmd.access, `${home}/${CACHE_FILE}`, () => JSON.stringify({ commands }));
   } catch {
     // Kept in memory regardless.
   }

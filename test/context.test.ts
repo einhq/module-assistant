@@ -45,6 +45,7 @@ Deno.test("room is made from the oldest earlier turns first, then from this turn
   const freed = makeRoom(earlier, turn, one * 3);
   assertEquals(earlier, []);
   assert((turn[2] as { content: string }).content.endsWith(SHORTENED));
+  assert((turn[2] as { content: string }).content.length < EARLIER_RESULT_CHARS, 'to a line, when their starts are too much as well');
   assertEquals((turn[4] as { content: string }).content.length, 2000, 'the last result is what the model reads now');
   assert(freed < one * 3, 'what was asked for could not all be freed, and it says so');
 });

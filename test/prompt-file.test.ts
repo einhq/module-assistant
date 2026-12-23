@@ -5,6 +5,7 @@
 
 import { assert, assertEquals } from '@std/assert';
 import { createTestContext, type ShellClient, testCommands } from '@ein/testing';
+import { languageOf } from '../lib/language.ts';
 import { COMMANDS_PROMPT_PATH, commandsSystem, stampedMessage } from '../lib/prompt-native.ts';
 
 const shipped = await Deno.readTextFile(new URL('../etc/assistant-prompt.md', import.meta.url));
@@ -31,10 +32,10 @@ Deno.test('a user message carries its own time and what the app showed', () => {
 
 Deno.test('the stamp says in words which screen is open, how it is set and its node; an address only for a nameless one', () => {
   const at = new Date(2026, 0, 6, 9, 5);
-  assertEquals(stampedMessage('vad är det här?', at, { route: '/settings' }), '[Tue 2026-01-06 09:05 · on screen: web address /settings] vad är det här?');
+  assertEquals(stampedMessage('vad är det här?', at, { route: '/settings' }), '[Tue 2026-01-06 09:05 · on screen: web address /settings · reply in Swedish] vad är det här?');
   assertEquals(
     stampedMessage('vad är det här?', at, { route: '/settings?tab=modules', section: 'Settings', title: 'Settings', about: 'How this installation is configured' }),
-    '[Tue 2026-01-06 09:05 · on screen: Settings, "How this installation is configured", ?tab=modules] vad är det här?',
+    '[Tue 2026-01-06 09:05 · on screen: Settings, "How this installation is configured", ?tab=modules · reply in Swedish] vad är det här?',
   );
   assertEquals(
     stampedMessage('vem är det?', at, {
@@ -44,8 +45,28 @@ Deno.test('the stamp says in words which screen is open, how it is set and its n
       node: '/archive/people/Anna_Exempel',
       lightbox: '/archive/albums/A/files/x.jpg',
     }),
-    '[Tue 2026-01-06 09:05 · on screen: People › Anna Exempel, ?tab=family, about node /archive/people/Anna_Exempel · open picture /archive/albums/A/files/x.jpg] vem är det?',
+    '[Tue 2026-01-06 09:05 · on screen: People › Anna Exempel, ?tab=family, about node /archive/people/Anna_Exempel · open picture /archive/albums/A/files/x.jpg · reply in Swedish] vem är det?',
   );
+});
+
+Deno.test('the language of a message is told by its small words, and not for a short, a mixed or another language', () => {
+  for (
+    const [message, language] of [
+      ['What am I looking at?', 'English'],
+      ['What cards can I put on a dashboard?', 'English'],
+      ['Run a command to touch a file called test.txt', 'English'],
+      ['Was machen wir am Montag?', undefined],
+      ['When does our home insurance with Trygghem Försäkring renew?', 'English'],
+      ['Show my 10 latest weights as a table', 'English'],
+      ['När går hemförsäkringen ut?', undefined],
+      ['Vad kostade cykeln vi köpte?', 'Swedish'],
+      ['Visa bilder från 2019 på mig', 'Swedish'],
+      ['Hvad har vi betalt for det?', undefined],
+      ['Was ist das für ein Dokument, und wie alt?', undefined],
+      ['ok', undefined],
+      ['Anna Exempel', undefined],
+    ] as const
+  ) assertEquals(languageOf(message), language, message);
 });
 
 const testCtx = createTestContext({ modules: ['assistant'], boot: true });

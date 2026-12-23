@@ -13,7 +13,7 @@
  */
 
 import { assert, assertEquals, assertMatch, assertRejects, assertStringIncludes } from '@std/assert';
-import { ADMIN_ACCESS, captureTime, createTestContext, type ShellClient, testCommands } from '@ein/testing';
+import { ADMIN_ACCESS, captureTime, createTestContext, PATIENCE_MS, type ShellClient, testCommands } from '@ein/testing';
 import type { AssistantReply } from '../lib/reply.ts';
 import type { SearchParse } from '@ein/api';
 import { startStubLlm, type StubMessage, type StubReply, type StubRequest, stubTokens } from './stub-llm.ts';
@@ -152,7 +152,7 @@ Deno.test({
       for (const name of ['ls', 'cat', 'search', 'find', 'rm', 'run_command', 'final_answer']) assert(names.includes(name), name);
       assert(asked[0].messages[0].content!.startsWith(prompt), 'the system message starts with the prompt file');
       assert(!/\d{4}-\d{2}-\d{2}/.test(asked[0].messages[0].content!.slice(prompt.length)), 'and carries no date');
-      assertMatch(asked[0].messages[1].content!, /^\[\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}\] Vilka bilder finns där Anna Exempel är med\?$/);
+      assertMatch(asked[0].messages[1].content!, /^\[\w{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2} · reply in Swedish\] Vilka bilder finns där Anna Exempel är med\?$/);
       // Each call extends the last: the model's call, then the command's result answering it by id.
       assertEquals(asked[1].messages.slice(0, asked[0].messages.length), asked[0].messages);
       assertEquals(asked[1].messages.slice(-2).map((m) => m.role), ['assistant', 'tool']);
@@ -560,6 +560,41 @@ Deno.test({
       assertEquals(printed.split('\n\n--- tools')[0], sent);
     });
 
+    await t.step('an answer read from a file that links nothing links the file; one that links something else is left as it is', async () => {
+      await cmd.shouldSucceed('echo "Serial number 4471" > "/test/a warranty.txt"');
+      const reading = (args: Record<string, unknown>): Script => (last) => last.role === 'tool' ? tool('final_answer', args) : tool('cat', { path: '/test/a warranty.txt' });
+      const bare = await askWith(reading({ answer: 'It is 4471.' }), shq('what is the serial number?'));
+      assertEquals(bare.reply.links.map((link) => link.path), ['/test/a warranty.txt']);
+      const linked = await askWith(reading({ answer: `It is 4471, says [Anna](${ANNA}).` }), shq('what is the serial number?'));
+      assertEquals(linked.reply.links, []);
+    });
+
+    await t.step('agent-eval scores the facts an answer holds and the node it links, in its text or under it', async () => {
+      await cmd.shouldSucceed('echo x > "/test/scan (2 of 3).pdf"');
+      const question = { bucket: 'facts', lang: 'en', commands: [], says: [['12 April 2026', '2026-04-12'], '£1 240'], cites: ['(2 of 3)'] };
+      const questions = [{ ...question, id: 'whole', ask: 'whole?' }, { ...question, id: 'short', ask: 'short?' }];
+      await client.exec('mkfile /tmp/questions.json');
+      await writeFile('/tmp/questions.json', JSON.stringify({ questions }));
+      const model = startStubLlm((request) => {
+        const asked = String(request.messages.findLast((message) => message.role === 'user')?.content);
+        return tool('final_answer', {
+          answer: asked.includes('whole?') ? 'It is **£1\u00a0240** on 12 april 2026, says [the letter](/test/scan (2 of 3).pdf).' : 'It is on 2026-04-12.',
+        });
+      });
+      try {
+        const { summary, results } = await client.execJson<{ summary: Record<string, number>; results: Record<string, unknown>[] }>(
+          `CFG_LLM_URL=${model.url} agent-eval --fixtures /tmp/questions.json`,
+        );
+        assertEquals([summary.saysOk, summary.saysWanted, summary.citesOk, summary.citesWanted], [1, 2, 1, 2]);
+        assertEquals(results.map((result) => [result.id, result.saysOk, result.unsaid, result.linked]), [
+          ['whole', true, undefined, ['/test/scan (2 of 3).pdf']],
+          ['short', false, ['£1 240'], []],
+        ]);
+      } finally {
+        await model.close();
+      }
+    });
+
     await t.step('a declined proposal is told to the model as declined', async () => {
       const chat = (await client.execJson<{ chat: { id: string } }>('assistant-chat create')).chat.id;
       const first = await askWith(() => tool('run_command', { command: 'rm /home/admin/exempel' }), `--chat ${chat} ${shq('ta bort mappen')}`);
@@ -766,7 +801,7 @@ Deno.test({
       const progressId = '12345678-1234-4234-9234-123456789abc';
       const model = startStubLlm(() => tool('final_answer', { answer: 'ok' }), { delayMs: 300 });
       const waitFor = async (phase: 'waiting' | 'thinking' | null) => {
-        const deadline = Date.now() + 2000;
+        const deadline = Date.now() + PATIENCE_MS;
         while (Date.now() < deadline) {
           const status = await client.execJson<{ phase: 'waiting' | 'thinking' | null }>(`assistant-chat progress ${progressId}`);
           if (status.phase === phase) return;

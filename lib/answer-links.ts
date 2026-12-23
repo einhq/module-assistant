@@ -11,6 +11,10 @@
  * The answer is parsed with the same Markdown parser the drawer's renderer is built on, so a link
  * here is exactly a link there — inline, by reference, inside a table or a list — and only the
  * link's own source is rewritten; the rest of the answer is kept byte for byte.
+ *
+ * A path is written as its command printed it, and one with a space or a lone parenthesis in it
+ * (`/archive/documents/2025/Kowhai Energy/scan (2 of 3).pdf`) is no link in Markdown. One that names
+ * a node is put in angle brackets, where Markdown takes it.
  */
 
 import { fromMarkdown } from 'mdast-util-from-markdown';
@@ -39,18 +43,37 @@ const decoded = (url: string): string => {
   }
 };
 
+/** A link's path as a command printed it, and what follows it on its line. */
+const BARE_PATH = /\]\((?=(\/[^\n<>]*))/g;
+/** How many of the parentheses after a path are tried as its link's end. */
+const MAX_ENDS = 4;
+
+/**
+ * `text` with each link path that has a space or a parenthesis in it put in angle brackets, when it
+ * is a node's (`isNode`): the path ends at the first `)` that makes it one.
+ */
+const bracketed = async (text: string, isNode: (path: string) => Promise<boolean>): Promise<string> => {
+  let out = '';
+  let at = 0;
+  for (const match of text.matchAll(BARE_PATH)) {
+    const start = match.index + 2;
+    const rest = match[1].split('](')[0];
+    let end = rest.indexOf(')');
+    for (let tried = 0; end >= 0 && tried < MAX_ENDS && !(await isNode(rest.slice(0, end))); tried++) end = rest.indexOf(')', end + 1);
+    const path = end < 0 ? '' : rest.slice(0, end);
+    if (!/[\s()]/.test(path) || !(await isNode(path))) continue;
+    out += `${text.slice(at, start)}<${path}>`;
+    at = start + end;
+  }
+  return out + text.slice(at);
+};
+
 export const keepKnownLinks = async (
-  text: string,
+  answer: string,
   typeOf: (path: string) => Promise<string | undefined>,
 ): Promise<{ text: string; types: Record<string, string> }> => {
   const types: Record<string, string> = {};
-  if (!text.includes('](') && !text.includes(']:')) return { text, types };
-  const tree = fromMarkdown(text) as MdNode;
-  const definitions = new Map<string, MdNode>();
-  walk(tree, (node) => {
-    if (node.type === 'definition' && node.identifier) definitions.set(node.identifier, node);
-  });
-
+  if (!answer.includes('](') && !answer.includes(']:')) return { text: answer, types };
   const verdicts = new Map<string, string | undefined>();
   const known = async (url: string): Promise<boolean> => {
     if (!url.startsWith('/')) return true;
@@ -60,6 +83,13 @@ export const keepKnownLinks = async (
     if (type !== undefined) types[path.replace(/\/+$/, '')] = type;
     return type !== undefined;
   };
+
+  const text = await bracketed(answer, known);
+  const tree = fromMarkdown(text) as MdNode;
+  const definitions = new Map<string, MdNode>();
+  walk(tree, (node) => {
+    if (node.type === 'definition' && node.identifier) definitions.set(node.identifier, node);
+  });
 
   // Source ranges to replace, and what with: a link by its words, a dead definition by nothing.
   const edits: { start: number; end: number; with: string }[] = [];

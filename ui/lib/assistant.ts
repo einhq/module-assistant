@@ -218,7 +218,7 @@ export const llmNotice = (status: LlmStatus | null): { icon: string; text: strin
   if (status?.kind === 'external') {
     return {
       icon: 'world-upload',
-      text: `Answered by ${status.provider}: your questions, and the names, places and search results used to answer them, leave this server.`,
+      text: `Answered by ${status.provider}: your questions, and what is read to answer them, names, places, search results and the text of documents, leave this server.`,
     };
   }
   return null;

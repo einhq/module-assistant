@@ -87,7 +87,7 @@ country into the box `search --bbox` takes, and `search --group-by album` counts
 
 Each turn's transcript — every call, result and answer as the model saw them — is stored with
 the chat's assistant message and sent back whole on the next turn, with each user message
-stamped with its own time and what the app showed. The model is an OpenAI-compatible service
+stamped with its own time, what the app showed and, when its words tell it, the language to reply in (`lib/language.ts`). The model is an OpenAI-compatible service
 (`lib/llm.ts`, `CFG_LLM_URL`): in production llama.cpp's server in its own `llm` container, which keeps
 its cache of what it last read and reads only where a request differs from it. It may be a
 provider's instead (`CFG_LLM_PROVIDER`, from the host profile); then the line above the chat's input
@@ -106,6 +106,9 @@ box uses, archive's `archive-parse` asking this model through `CFG_LANGUAGE_MODE
 name resolved and there is a filter to search on, searches once and says so in the parse's own
 account of what it found ("Här är 12 bilder på Erik Lindqvist från 2024."). A name the parse could
 not resolve, a relation among them, sends the question to the loop.
+
+An answer that links, shows and lists nothing, given right after a command read a file (a
+document's text, say), carries a link to that file, so the reader sees where it came from.
 
 The reply carries the pictures (rendered with `MediaGrid`, opening the lightbox), the links
 (`{ label, path, type }`, routed as the search cards route a hit), the last search in

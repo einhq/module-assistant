@@ -10,7 +10,8 @@
  * commands as tools, the same prompt, the same model service (`lib/llm.ts`). The questions are the
  * modules' own (each drop-in's `eval.json`), since each knows what its part should answer. Then
  * it scores what can be scored without a human: did it reach the command the fixture expects, did its lines
- * run, did what it proposed hold the words the fixture lists, did the reply stay in the user's language.
+ * run, did what it proposed hold the words the fixture lists, did the answer hold the facts it lists and
+ * link a node it should come from, did the reply stay in the user's language.
  * What is measured is what a user gets.
  *
  * HOW A MODEL IS TRIED. The prompts, the fast path and these questions are tuned for the models in
@@ -43,6 +44,10 @@ type Question = {
   commands: string[];
   /** Words the line it proposes must each hold: the devices it was told of, the starting point it fits. */
   proposes?: string[];
+  /** What the answer must hold, case aside: a date, an amount. A list is ways to write one of them, any of which will do. */
+  says?: (string | string[])[];
+  /** Parts of the paths of the nodes the answer is in: it must link one of them. */
+  cites?: string[];
 };
 
 /** A file of questions; `resolvers` turn a name into a path, so calling one first is not a wrong first choice. */
@@ -95,6 +100,9 @@ const modelBack = async (cmd: Command): Promise<boolean> => {
 const SWEDISH_WORDS = /(?<![\p{L}_])(och|att|från|bilder|foto|foton|här|är|som|inte|det|den|för|med|på|född|heter|syster|bror|mamma|pappa|gånger|vi|jag|du|har)(?![\p{L}_])/iu;
 const isSwedish = (text: string) => SWEDISH_WORDS.test(text);
 
+/** A text as `says` is looked for in it: lower case, every run of spaces, a number's no-break ones too, one space, without Markdown's bold. */
+const plain = (text: string): string => text.toLocaleLowerCase().replaceAll('**', '').replace(/\s+/g, ' ');
+
 const summarize = (model: string, results: Record<string, unknown>[]) => ({
   model,
   fixtures: results.length,
@@ -112,6 +120,11 @@ const summarize = (model: string, results: Record<string, unknown>[]) => ({
   // Of the questions whose proposal is known, those it proposed with every word it should hold.
   proposalsWanted: results.filter((r) => r.proposedOk !== undefined).length,
   proposalsOk: results.filter((r) => r.proposedOk === true).length,
+  // Of the questions whose facts, or whose source, are known, those answered with every fact and with a link to a source.
+  saysWanted: results.filter((r) => r.saysOk !== undefined).length,
+  saysOk: results.filter((r) => r.saysOk === true).length,
+  citesWanted: results.filter((r) => r.citesOk !== undefined).length,
+  citesOk: results.filter((r) => r.citesOk === true).length,
   msPerFixture: Math.round(results.reduce((n, r) => n + (r.ms as number), 0) / Math.max(results.length, 1)),
   // Where the time goes, and what thinking costs: model time, calls, tokens written, thought length.
   modelMsPerFixture: Math.round(results.reduce((n, r) => n + ((r.timing as { model?: number } | undefined)?.model ?? 0), 0) / Math.max(results.length, 1)),
@@ -243,6 +256,10 @@ export const agentEval = async (cmd: Command): CmdReturn => {
     const missing = fixture.proposes?.filter((word) => !proposed?.includes(word));
     const reached = commands.some((name) => wanted.has(name));
     const answer = reply.error ? '' : reply.answer;
+    const unsaid = fixture.says?.filter((fact) => ![fact].flat().some((way) => plain(answer).includes(plain(way))));
+    // What the reader can open from the answer: the links under it, and those in its text.
+    const linked = [...new Set([...reply.links.map((link) => link.path), ...Object.keys(reply.nodeTypes ?? {})])];
+    const cited = fixture.cites && linked.some((path) => fixture.cites!.some((part) => path.includes(part)));
     // A proposal ends the turn with the drawer's fixed line; its language is the app's, not the model's.
     const languageOk = reply.proposal ? true : answer !== '' && (fixture.lang === 'sv') === isSwedish(answer);
     results.push({
@@ -253,8 +270,11 @@ export const agentEval = async (cmd: Command): CmdReturn => {
       first,
       reached,
       ...(missing ? { proposedOk: missing.length === 0, ...(missing.length ? { proposedMissing: missing } : {}) } : {}),
+      ...(unsaid ? { saysOk: unsaid.length === 0, ...(unsaid.length ? { unsaid } : {}) } : {}),
+      ...(cited !== undefined ? { citesOk: cited } : {}),
       answered: Boolean(answer),
       answer,
+      linked,
       languageOk,
       // A wait for the model to come back is the model's restart, not the question's time.
       ms: Date.now() - started - (reply.timing?.away ?? 0),
@@ -279,7 +299,11 @@ export const agentEval = async (cmd: Command): CmdReturn => {
     if (flags.out) await writeOut(cmd, String(flags.out), model, results, false);
     if (flags.verbose) {
       const proposal = missing ? (missing.length ? `, proposal lacks ${missing.join(' ')}` : ', proposal holds all') : '';
-      await cmd.writeLn(`${fixture.id}: ${reached ? 'reached' : 'missed'} ${[...wanted].join('|')} via ${first ?? '-'}${answer ? '' : ', no answer'}${proposal}`);
+      const facts = unsaid ? (unsaid.length ? `, does not say ${unsaid.map((fact) => [fact].flat()[0]).join('; ')}` : ', says all') : '';
+      const source = cited === undefined ? '' : cited ? ', links its source' : ', links no source';
+      await cmd.writeLn(
+        `${fixture.id}: ${reached ? 'reached' : 'missed'} ${[...wanted].join('|')} via ${first ?? '-'}${answer ? '' : ', no answer'}${proposal}${facts}${source}`,
+      );
     }
   }
 
@@ -315,7 +339,7 @@ agentEval.spec = {
     'nohup agent-eval --user /archive/people/Anna_Exempel --out /tmp/agent-eval.json',
   ],
   returns:
-    'a summary — the model that answered, how often the right command was reached, how many lines ran, how many proposals held what they should, how many questions were answered — and the turns of each question.',
+    'a summary — the model that answered, how often the right command was reached, how many lines ran, how many proposals held what they should, how many answers held the facts and linked the source they should, how many questions were answered — and the turns of each question.',
 };
 
 export default agentEval;

@@ -1,9 +1,9 @@
 {
   "name": "assistant",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "description": "Assistant: answers questions by running EiN's commands for the user, with what the installed modules offer it",
   "license": "MIT",
-  "coreApi": "^0.16.9",
+  "coreApi": "^0.16.20",
   "imports": {
     "@assistant/agent": "./lib/agent.ts",
     "@assistant/answer-links": "./lib/answer-links.ts",

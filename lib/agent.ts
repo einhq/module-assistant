@@ -29,7 +29,7 @@ import type { CmdSpec, Command } from '@ein/client';
 import { commandsIn, isVisitor, judgeLine, shq, toolCallToCommandLine, toolSchema } from '@ein/client';
 import { chat, contextTokens, LlmContextError, type LlmDraft, type LlmMessage, type LlmTool, LlmUnavailableError } from './llm.ts';
 import { historyStart, makeRoom, shortened, tokensOf } from './context.ts';
-import { COMMANDS_PROMPT_PATH, commandsSystem, stampedMessage } from './prompt-native.ts';
+import { appNote, COMMANDS_PROMPT_PATH, commandsSystem, stampedMessage } from './prompt-native.ts';
 import type { AssistantContext, AssistantProgressPhase } from './api.ts';
 import {
   type AssistantCard,
@@ -465,14 +465,14 @@ export const transcriptFromChat = (messages: StoredMessage[]): LlmMessage[] => {
     const at = message.timestamp ? new Date(message.timestamp) : undefined;
     if (message.outcome) {
       const note = `(the app: ${message.content}${printed(message.outcome)})`;
-      out.push({ role: 'user', content: at ? stampedMessage(note, at) : note });
+      out.push({ role: 'user', content: at ? appNote(note, at) : note });
     } else if (message.role === 'user') {
       // The stamp the turn itself used is stored with it; a message without one is stamped from its time.
       const stamped = typeof message.stamped === 'string' ? message.stamped : at ? stampedMessage(message.content, at) : message.content;
       out.push({ role: 'user', content: stamped });
     } else if (Array.isArray(message.transcript) && message.transcript.every(isLlmMessage)) {
       // The transcript starts with the user's message, which is already out above.
-      out.push(...message.transcript.filter((entry, i) => !(i === 0 && entry.role === 'user')).map(shortened));
+      out.push(...message.transcript.filter((entry, i) => !(i === 0 && entry.role === 'user')).map((message) => shortened(message)));
     } else if (message.role === 'assistant') {
       out.push({ role: 'assistant', content: message.content });
     }
@@ -828,6 +828,8 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
   const made = new Set<string>();
   /** What each line that ran this turn printed, by `sameLine`: a table of it needs no second run. */
   const printedBy = new Map<string, string>();
+  /** The path the turn's last command was run on, for an answer that links nothing. */
+  let lastRead: string | undefined;
   /** The last line this turn that printed a series (`isSeries`), for a chart the model gave no data. */
   let series: string | undefined;
   let malformed = 0;
@@ -1057,6 +1059,11 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
         const link = await linkTo(path, name);
         if (link) links.push(link);
       }
+      // An answer that names no source, straight from a file the last command read, links that file.
+      if (lastRead && !links.length && !shown.length && !asked.length && !tabled && !Object.keys(nodeTypes).length && !media.has(lastRead)) {
+        const link = await linkTo(lastRead, seen.named.get(lastRead) ?? slugOf(lastRead));
+        if (link?.type === 'file') links.push(link);
+      }
       const drawn: AssistantCard[] = [];
       for (const card of asked) {
         const one = await cardFrom(card, parsed.args[card.name], (path) => nodeExists(cmd, path), shown.map((hit) => hit.path), series);
@@ -1166,6 +1173,14 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
       } catch { /* a command that answered in text is data too */ }
       if (ran.code === 0) {
         noteResult(view, seen, media);
+        // What a command was run on is there, whatever it printed: the answer may link it.
+        lastRead = undefined;
+        for (const value of Object.values(parsed!.args)) {
+          const path = typeof value === 'string' && value.startsWith('/') ? value.replace(/\/+$/, '') : '';
+          if (!path || path.includes('\n')) continue;
+          if (!seen.named.has(path)) seen.named.set(path, slugOf(path));
+          lastRead ??= path;
+        }
         printedBy.set(sameLine(line), output);
         if (isSeries(output)) series = line;
         onResult?.(view, output);

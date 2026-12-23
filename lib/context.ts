@@ -13,6 +13,8 @@ import type { LlmMessage } from './llm.ts';
 
 /** An earlier turn's result longer than this goes back as its start; the answer says what came of it. */
 export const EARLIER_RESULT_CHARS = 600;
+/** What is left of this turn's older results when their starts are too much as well. */
+const LEAST_RESULT_CHARS = 120;
 /** What a shortened result ends with, for the model to know it saw only the start. */
 export const SHORTENED = '… (shortened; run it again to read all of it)';
 /**
@@ -33,10 +35,8 @@ const charsOf = (messages: LlmMessage[]): number => messages.reduce((n, message)
 export const tokensOf = (messages: LlmMessage[]): number => Math.ceil(charsOf(messages) * TOKENS_PER_CHAR);
 
 /** A result as an earlier turn sends it back: its start, when it is long. */
-export const shortened = (message: LlmMessage): LlmMessage =>
-  message.role === 'tool' && message.content.length > EARLIER_RESULT_CHARS
-    ? { ...message, content: `${message.content.slice(0, EARLIER_RESULT_CHARS)}${SHORTENED}` }
-    : message;
+export const shortened = (message: LlmMessage, chars = EARLIER_RESULT_CHARS): LlmMessage =>
+  message.role === 'tool' && message.content.length > chars + SHORTENED.length ? { ...message, content: `${message.content.slice(0, chars)}${SHORTENED}` } : message;
 
 /**
  * The first earlier turn to send, given each turn's messages. The cut is worked out turn by turn
@@ -57,8 +57,8 @@ export const historyStart = (turns: LlmMessage[][], limit = HISTORY_CHARS): numb
 
 /**
  * Room for `excess` more tokens, estimated: the oldest earlier turns go first, then this turn's
- * results but the last are shortened as an earlier turn's are. Both lists change in place; what it
- * freed comes back, which is less than asked when nothing more can go.
+ * results but the last are shortened as an earlier turn's are, and then, oldest first, to a line. Both
+ * lists change in place; what it freed comes back, which is less than asked when nothing more can go.
  */
 export const makeRoom = (earlier: LlmMessage[], turn: LlmMessage[], excess: number): number => {
   let freed = 0;
@@ -68,11 +68,13 @@ export const makeRoom = (earlier: LlmMessage[], turn: LlmMessage[], excess: numb
     while (earlier.length && earlier[0].role !== 'user') freed += tokensOf([earlier.shift()!]);
   }
   const last = turn.findLastIndex((message) => message.role === 'tool');
-  for (let i = 0; i < last && freed < excess; i++) {
-    const short = shortened(turn[i]);
-    if (short === turn[i]) continue;
-    freed += tokensOf([turn[i]]) - tokensOf([short]);
-    turn[i] = short;
+  for (const chars of [EARLIER_RESULT_CHARS, LEAST_RESULT_CHARS]) {
+    for (let i = 0; i < last && freed < excess; i++) {
+      const short = shortened(turn[i], chars);
+      if (short === turn[i]) continue;
+      freed += tokensOf([turn[i]]) - tokensOf([short]);
+      turn[i] = short;
+    }
   }
   return freed;
 };

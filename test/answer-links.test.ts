@@ -47,3 +47,17 @@ Deno.test('an answer without links is returned as it is, without asking', async 
   assertEquals(await keepKnownLinks(text, () => Promise.resolve(String(++asked))), { text, types: {} });
   assertEquals(asked, 0);
 });
+
+Deno.test('a path with spaces or parentheses, which Markdown reads no link in, is put in angle brackets when it is a node', async () => {
+  const bill = '/archive/documents/2025/Kowhai Energy/scan (2 of 3).pdf';
+  const plan = '/archive/documents/2025/plan(1).pdf';
+  const kept = (path: string) => Promise.resolve([bill, plan].includes(path) ? 'file' : undefined);
+  assertEquals(await keepKnownLinks(`Enligt [räkningen](${bill}) (september) och [planen](${plan}).`, kept), {
+    text: `Enligt [räkningen](<${bill}>) (september) och [planen](<${plan}>).`,
+    types: { [bill]: 'file', [plan]: 'file' },
+  });
+  // One already in brackets, or encoded, is a link as it is.
+  for (const text of [`[räkningen](<${bill}>)`, `[räkningen](${encodeURI(bill).replace('(', '%28').replace(')', '%29')})`]) {
+    assertEquals(await keepKnownLinks(text, kept), { text, types: { [bill]: 'file' } });
+  }
+});

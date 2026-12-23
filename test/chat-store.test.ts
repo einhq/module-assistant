@@ -1,7 +1,7 @@
 /**
  * The chat logs: one private log per chat under the user's home, listed, read and deleted, with the
- * title taken from the first question; and what was stored while a private group was on read,
- * listed and replayed to the model only while it is on again.
+ * title taken from the first question; and what was stored while hidden things showed read,
+ * listed and replayed to the model only while they show again.
  */
 
 import { assert, assertEquals, assertMatch } from '@std/assert';
