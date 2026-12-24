@@ -52,6 +52,13 @@ third repeat in a row the model is asked once more, once a turn, without thinkin
 cut at the token limit (2048 a call) is the `too-long` failure, shown as "Answer too long", rather
 than an empty bubble.
 
+An answer that nothing the turn read bears out goes back to the model instead of to the user, once a
+turn for each reason, with commands left to read more with: one stating figures that are in none of the results
+(`lib/figures.ts`; amounts of money, and other numbers from 100 when a file was read; a sum or a
+difference of what was read is held), and one saying that the file it read does not say it
+(`lib/not-said.ts`) while files its commands listed are unread. It is told, as the user, the calls that
+read those files. What the model answers then is taken, since it may have worked the figure out.
+
 The rest of EiN — services, pipelines, jobs, users, modules, settings, about three hundred
 commands in all — is reached without offering each as a tool. `find_commands` searches an index
 of every command on the user's PATH by what it should do (`lib/command-index.ts`: core's command
@@ -108,7 +115,10 @@ account of what it found ("Här är 12 bilder på Erik Lindqvist från 2024."). 
 not resolve, a relation among them, sends the question to the loop.
 
 An answer that links, shows and lists nothing, given right after a command read a file (a
-document's text, say), carries a link to that file, so the reader sees where it came from.
+document's text, say), carries a link to that file, so the reader sees where it came from. It carries
+links, too, to the files the turn's results listed whose amounts of money it states or adds up, or
+whose dates it gives (`filesOfFigures` in `lib/figures.ts`; the dates as people write them,
+`lib/dates.ts`), opened or not.
 
 The reply carries the pictures (rendered with `MediaGrid`, opening the lightbox), the links
 (`{ label, path, type }`, routed as the search cards route a hit), the last search in

@@ -569,6 +569,63 @@ Deno.test({
       assertEquals(linked.reply.links, []);
     });
 
+    await t.step('an answer links the listed files whose amounts it adds up, and only when it links nothing itself', async () => {
+      await cmd.shouldSucceed('mkdir -p /test/bills && cd /test/bills && echo a > september.txt && echo b > october.txt && echo c > council.txt');
+      const bills = Object.entries({ september: 96.4, october: 127.34, council: 210 })
+        .map(([name, amount]) => ({ path: `/test/bills/${name}.txt`, name: `${name}.txt`, mimetype: 'text/plain', fields: { amount: { amount, currency: 'GBP' } } }));
+      await cmd.shouldSucceed(`echo ${shq(JSON.stringify({ documents: bills }))} > /test/bills/list.json`);
+      const listing = (args: Record<string, unknown>): Script => (last) =>
+        last.role === 'tool' ? tool('final_answer', args) : tool('run_command', { command: 'cat /test/bills/list.json' });
+      const linked = async (args: Record<string, unknown>) => (await askWith(listing(args), shq('what did we pay for energy?'))).reply.links.map((link) => link.path);
+      const both = ['/test/bills/september.txt', '/test/bills/october.txt'];
+      assertEquals(await linked({ answer: 'You paid £223.74: £96.40 in September and £127.34 in October.' }), both);
+      assertEquals(await linked({ answer: 'You paid £223.74.' }), both);
+      assertEquals(await linked({ answer: 'You paid £223.74.', links: [both[1]] }), [both[1]]);
+      assertEquals(await linked({ answer: 'Three bills came.' }), []);
+      // Said without final_answer, it is the same answer.
+      const prose: Script = (_last, messages) =>
+        messages.some((message) => message.role === 'tool') ? 'You paid £223.74.' : tool('run_command', { command: 'cat /test/bills/list.json' });
+      assertEquals((await askWith(prose, shq('what did we pay for energy?'))).reply.links.map((link) => link.path), both);
+      // A file read last is linked beside them.
+      const says = [
+        tool('run_command', { command: 'cat /test/bills/list.json' }),
+        tool('cat', { path: '/test/bills/council.txt' }),
+        tool('final_answer', { answer: '£223.74.' }),
+      ];
+      const read = await askWith(() => says.shift()!, shq('what did we pay for energy?'));
+      assertEquals(read.reply.links.map((link) => link.path), ['/test/bills/council.txt', ...both]);
+    });
+
+    await t.step('an answer that nothing read bears out goes back to the model, once for each reason, with the files left to read', async () => {
+      await cmd.shouldSucceed('mkdir -p /test/papers && echo "The premium is £448.20" > /test/papers/notice.txt && echo "The excess is £250" > /test/papers/policy.txt');
+      const listed = ['notice', 'policy'].map((name) => ({ path: `/test/papers/${name}.txt`, mimetype: 'text/plain' }));
+      await cmd.shouldSucceed(`echo ${shq(JSON.stringify(listed))} > /test/papers/list.json`);
+      const answer = (answer: string) => tool('final_answer', { answer });
+      /** A turn that lists the papers and reads the notice, then says `next`: its reply, and what the model was told as the user since it was asked. */
+      const reading = async (next: StubReply[], args: string) => {
+        const says = [tool('run_command', { command: 'cat /test/papers/list.json' }), tool('cat', { path: '/test/papers/notice.txt' }), ...next];
+        const { reply, asked } = await askWith(() => says.shift()!, args);
+        return { reply, told: asked.at(-1)!.messages.filter((message) => message.role === 'user').slice(1).map((message) => message.content!) };
+      };
+      const policy = tool('cat', { path: '/test/papers/policy.txt' });
+
+      // A figure of nowhere, then one found where it was told to read.
+      const found = await reading([answer('It is £250.'), policy, answer('It is £250.')], shq('what is the excess?'));
+      assertEquals([found.reply.answer, found.reply.links.map((link) => link.path)], ['It is £250.', ['/test/papers/policy.txt']]);
+      assertEquals(found.told.length, 1);
+      assertStringIncludes(found.told[0], 'cat {"path":"/test/papers/policy.txt"}');
+
+      // Said again, it is taken: the figure may be the model's own working.
+      const worked = await reading([answer('Half is £224.10.'), answer('Half of it, £224.10.')], shq('what is half the premium?'));
+      assertEquals(worked.reply.answer, 'Half of it, £224.10.');
+
+      // That the file does not say it goes back too, after a figure did and with the turn's commands spent.
+      const silent = [answer('It is surely £300.'), answer('The notice does not state the excess.'), policy, answer('It is £250.')];
+      const read = await reading(silent, `--max-steps 2 ${shq('what is the excess?')}`);
+      assertEquals(read.reply.answer, 'It is £250.');
+      assertEquals(read.told.filter((message) => message.includes('are not read yet')).length, 2);
+    });
+
     await t.step('agent-eval scores the facts an answer holds and the node it links, in its text or under it', async () => {
       await cmd.shouldSucceed('echo x > "/test/scan (2 of 3).pdf"');
       const question = { bucket: 'facts', lang: 'en', commands: [], says: [['12 April 2026', '2026-04-12'], '£1 240'], cites: ['(2 of 3)'] };

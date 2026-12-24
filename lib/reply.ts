@@ -34,11 +34,13 @@ export type Seen = {
   lastSearch: SearchFilters | null;
   /** Every node a result named, by path, with the name it gave: what the answer may link to. */
   named: Map<string, string>;
+  /** Files a result listed that are no picture, video or sound, in the order they were listed, each with what the results said of it, as JSON: what the turn may still read. */
+  files: Map<string, string>;
   /** Pictures earlier answers in this conversation showed: a search leaves them out, so "fler" is new ones. */
   shown: Set<string>;
 };
 
-export const emptySeen = (): Seen => ({ hits: [], lastSearch: null, named: new Map(), shown: new Set() });
+export const emptySeen = (): Seen => ({ hits: [], lastSearch: null, named: new Map(), files: new Map(), shown: new Set() });
 
 /** At most this many pictures in one answer; a bigger set belongs on the search page. */
 export const MAX_MEDIA = 24;

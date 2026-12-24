@@ -34,8 +34,8 @@ export const COMMANDS_PROMPT_PATH = '/etc/assistant-prompt.md';
 /**
  * The system message: the prompt file as written, then what is true of this request.
  *
- * The text lives in `/etc/assistant-prompt.md` (shipped as `modules/assistant/etc/`, copied once by
- * `mod setup` and never replaced), so whoever runs the instance can edit it without a release. It
+ * The text lives in `/etc/assistant-prompt.md` (shipped as `modules/assistant/etc/`, copied by
+ * `mod setup` and left as it is once changed there), so whoever runs the instance can edit it without a release. It
  * therefore carries nothing that changes between requests; who the user is comes after it, and the
  * time and what the app shows travel with each user message (`stampedMessage`). That keeps the
  * system message the same for a whole chat, which a session needs, and everything before CONTEXT —

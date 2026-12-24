@@ -54,6 +54,8 @@ import { isSeries } from '@assistant/chart';
 import { modulePrompts, offeredTools } from './drop-ins.ts';
 import { findCommands, indexedSpec, unavailable } from '@assistant/command-index';
 import { listLines, tableFrom, withoutRows } from '@assistant/table';
+import { filesOfFigures, unheldFigures } from '@assistant/figures';
+import { saysNotSaid } from '@assistant/not-said';
 import { CommandClock } from '@assistant/command-clock';
 
 /** Commands per turn before the model is told to answer. A chain of lookups takes five. */
@@ -110,6 +112,33 @@ const ANSWER_FROM_ABOVE = 'You have that result above already. Answer now with f
 const DECLINED_AGAIN = 'the user declined this change; it is not shown again. Answer without it, or propose something else';
 /** Said after a thought that filled the call's token limit, for a call made without thinking. */
 const THOUGHT_SPENT = 'Your thinking used up the room for this step. Answer now with final_answer, from what the results above say.';
+/** Files not read yet that a model is told of, at most, when its answer goes back to it. */
+const UNREAD_NAMED = 4;
+/**
+ * Why an answer is not shown, and what the model is told to do instead: said as the user, with the
+ * calls written out, which Qwen3.5-4B follows where it reads the same file again after a tool result.
+ */
+type SentBack = { error: string; next: string };
+/** The calls that read the files left, by the command that read the last one. */
+const readNext = (unread: string[], reader: { tool: string; key: string } | undefined): string =>
+  unread.length
+    ? `These files are not read yet. Read the one that would say it, then answer from what it says:\n${
+      unread.map((path) => reader ? `${reader.tool} ${JSON.stringify({ [reader.key]: path })}` : path).join('\n')
+    }\n`
+    : '';
+/**
+ * For an answer whose figures no result holds: a small model asked for an amount the paper it read
+ * does not give makes up a likely one and names that paper for it.
+ */
+const unfounded = (figures: string[], reading: string): SentBack => ({
+  error: `not shown: no result above says ${figures.join(', ')}`,
+  next: `${reading}If no result says it, answer that it was not found, without a figure. If you worked it out, name the figures it comes from.`,
+});
+/** For an answer that the file read does not say it, with other files its commands listed left unread. */
+const notSaid = (reading: string): SentBack => ({
+  error: 'not shown: what you read does not say it, and other files listed above are not read yet',
+  next: `${reading}If none of them would say it, give the same answer again.`,
+});
 const STILL_REPEATING = 'the model kept repeating the same command';
 
 export type AgentOptions = {
@@ -365,11 +394,14 @@ const nameOf = (item: Record<string, unknown>, path: string): string =>
 
 const slugOf = (path: string): string => path.split('/').filter(Boolean).pop() ?? path;
 
-/** A picture, a video or a sound, by what a result says of it: its kind, or its mimetype, its own or in its attributes. */
-const isMedia = (item: Record<string, unknown>): boolean => {
-  const mimetype = typeof item.mimetype === 'string' ? item.mimetype : asRecord(item.attrs)?.mimetype;
-  return ['photo', 'video', 'audio'].includes(String(item.kind)) || (typeof mimetype === 'string' && /^(image|video|audio)\//.test(mimetype));
+/** A node's mimetype as a result gives it: its own or in its attributes. */
+const mimetypeOf = (item: Record<string, unknown>): string | undefined => {
+  const mimetype = item.mimetype ?? asRecord(item.attrs)?.mimetype;
+  return typeof mimetype === 'string' ? mimetype : undefined;
 };
+
+/** A picture, a video or a sound, by what a result says of it: its kind, or its mimetype. */
+const isMedia = (item: Record<string, unknown>): boolean => ['photo', 'video', 'audio'].includes(String(item.kind)) || /^(image|video|audio)\//.test(mimetypeOf(item) ?? '');
 
 /** Everything a result named, remembered so the answer may cite it and nothing else. */
 const noteResult = (value: unknown, seen: Seen, media: Map<string, MediaHit>, depth = 0): void => {
@@ -388,7 +420,7 @@ const noteResult = (value: unknown, seen: Seen, media: Map<string, MediaHit>, de
     if (isMedia(item)) {
       const hit = hitFrom(item);
       if (hit) media.set(path, hit);
-    }
+    } else if (mimetypeOf(item)) seen.files.set(path, `${seen.files.get(path) ?? ''}${JSON.stringify(item)}\n`);
   }
   for (const child of Object.values(item)) {
     if (child && typeof child === 'object') noteResult(child, seen, media, depth + 1);
@@ -830,6 +862,13 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
   const printedBy = new Map<string, string>();
   /** The path the turn's last command was run on, for an answer that links nothing. */
   let lastRead: string | undefined;
+  /** The paths whose text a command printed this turn, and the command that printed the last, with the argument it took the path in. */
+  const textOf = new Set<string>();
+  let reader: { tool: string; key: string } | undefined;
+  /** How many commands the turn gets: more once an answer has gone back, to read what it left. */
+  let stepsAllowed = maxSteps;
+  /** What answers have gone back to the model for: what it answers then is taken, as far as that goes. */
+  const sentBack = new Set<'figures' | 'not said'>();
   /** The last line this turn that printed a series (`isSeries`), for a chart the model gave no data. */
   let series: string | undefined;
   let malformed = 0;
@@ -902,6 +941,38 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
     }
     const title = typeof asked.title === 'string' ? asked.title.trim().slice(0, 80) : '';
     return tableFrom(output, line, { ...(title ? { title } : {}), columns: list(asked.columns) }) ?? `${line} printed nothing to show as a table`;
+  };
+
+  /** The links of an answer that names no source: the file the last command read, and the listed files its figures and dates came from. */
+  const sourcesOf = async (answer: string): Promise<AssistantLink[]> => {
+    const paths = new Set([...(lastRead && !media.has(lastRead) ? [lastRead] : []), ...filesOfFigures(answer, seen.files)]);
+    const links = await Promise.all([...paths].map((path) => linkTo(path, seen.named.get(path) ?? slugOf(path))));
+    return links.filter((link): link is AssistantLink => link?.type === 'file');
+  };
+
+  const commandsRun = (): number => steps.filter((step) => step.verdict === 'ran' || step.verdict === 'failed').length;
+
+  /**
+   * What to tell the model of an answer that nothing it was given bears out, once a turn for each: it
+   * states figures that are in none of it, or says that the file read does not say it, with others left
+   * to read. Nothing when it is well, or when the turn's lines have taken too long to run another. It
+   * may read the files it is told of, whatever it has spent.
+   */
+  const sendBack = async (said: string): Promise<SentBack | undefined> => {
+    if (clock.limitMs === undefined || !printedBy.size) return undefined;
+    const given = [...earlier, ...turn.filter((message) => message.role !== 'assistant')].map((message) => String(message.content ?? ''));
+    let fileRead = false;
+    for (const path of textOf) if (await nodeType(cmd, path) === 'file') fileRead = true;
+    const unread = [...seen.files.keys()].filter((path) => !textOf.has(path)).slice(0, UNREAD_NAMED);
+    const figures = sentBack.has('figures') ? [] : unheldFigures(said, [...printedBy.values(), ...given], { amountsOnly: !fileRead });
+    const why = figures.length ? 'figures' : !sentBack.has('not said') && fileRead && unread.length && saysNotSaid(said) ? 'not said' : undefined;
+    if (!why) return undefined;
+    sentBack.add(why);
+    budgetSpent = answerAsked = false;
+    repeats = 0;
+    stepsAllowed = Math.max(stepsAllowed, commandsRun() + unread.length);
+    const reading = readNext(unread, reader);
+    return why === 'figures' ? unfounded(figures, reading) : notSaid(reading);
   };
 
   for (;;) {
@@ -1001,8 +1072,13 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
       turn.push({ role: 'assistant', content: text });
       if (only || ++malformed > 1 || !text.trim()) {
         if (!text.trim()) return failed(only ? STILL_REPEATING : 'the model gave no answer');
+        const problem = await sendBack(text);
+        if (problem) {
+          turn.push({ role: 'user', content: `${problem.error}. ${problem.next}` });
+          continue;
+        }
         const { text: answer, types: nodeTypes } = await keepKnownLinks(text.trim(), (path) => nodeType(cmd, path));
-        return reply({ answer, ...(Object.keys(nodeTypes).length ? { nodeTypes } : {}) });
+        return reply({ answer, ...(Object.keys(nodeTypes).length ? { nodeTypes } : { links: await sourcesOf(answer) }) });
       }
       // Not noted: the answer said outright, which the model then gives again through final_answer.
       turn.push({ role: 'user', content: NOT_A_CALL });
@@ -1039,6 +1115,11 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
         continue;
       }
       const tabled = typeof table === 'object' ? table : undefined;
+      const problem = tabled ? undefined : await sendBack(said);
+      if (problem) {
+        turn.push(result(parsed.id, { error: problem.error }), { role: 'user', content: problem.next });
+        continue;
+      }
       turn.push(result(parsed.id, tabled ? `shown to the user, with the ${tabled.rows.length} rows of ${tabled.line} as a table` : 'shown to the user'));
       const { text: answer, types: nodeTypes } = await keepKnownLinks(tabled ? withoutRows(said) : said, (path) => nodeType(cmd, path));
       // The pictures: those named, if a result listed them; with none named, the last search's —
@@ -1059,11 +1140,7 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
         const link = await linkTo(path, name);
         if (link) links.push(link);
       }
-      // An answer that names no source, straight from a file the last command read, links that file.
-      if (lastRead && !links.length && !shown.length && !asked.length && !tabled && !Object.keys(nodeTypes).length && !media.has(lastRead)) {
-        const link = await linkTo(lastRead, seen.named.get(lastRead) ?? slugOf(lastRead));
-        if (link?.type === 'file') links.push(link);
-      }
+      if (!links.length && !shown.length && !asked.length && !tabled && !Object.keys(nodeTypes).length) links.push(...await sourcesOf(answer));
       const drawn: AssistantCard[] = [];
       for (const card of asked) {
         const one = await cardFrom(card, parsed.args[card.name], (path) => nodeExists(cmd, path), shown.map((hit) => hit.path), series);
@@ -1083,7 +1160,7 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
 
     /** Past the budget, the next call is told to answer. */
     const spend = () => {
-      if (steps.filter((step) => step.verdict === 'ran' || step.verdict === 'failed').length >= maxSteps) {
+      if (commandsRun() >= stepsAllowed) {
         budgetSpent = true;
         turn.push({ role: 'user', content: BUDGET });
       }
@@ -1175,10 +1252,14 @@ export const ask = async (cmd: Command, options: AgentOptions, surface?: Surface
         noteResult(view, seen, media);
         // What a command was run on is there, whatever it printed: the answer may link it.
         lastRead = undefined;
-        for (const value of Object.values(parsed!.args)) {
+        for (const [key, value] of Object.entries(parsed!.args)) {
           const path = typeof value === 'string' && value.startsWith('/') ? value.replace(/\/+$/, '') : '';
           if (!path || path.includes('\n')) continue;
           if (!seen.named.has(path)) seen.named.set(path, slugOf(path));
+          if (typeof view === 'string') {
+            textOf.add(path);
+            reader = { tool: parsed!.name, key };
+          }
           lastRead ??= path;
         }
         printedBy.set(sameLine(line), output);
