@@ -1,10 +1,10 @@
 import { assert, assertEquals, assertRejects } from '@std/assert';
-import { ADMIN_ACCESS, type Command } from '@ein/client';
+import { ADMIN_ACCESS, type Command, NodeNotFoundError } from '@ein/client';
 import { chat, contextTokens, LlmContextError, type LlmDraft, LlmUnavailableError } from '../lib/llm.ts';
 import { startStubLlm, stubTokens } from './stub-llm.ts';
 
 /** A VFS with no settings files: no key is set. */
-const sys = { vfs: { open: () => Promise.reject(new Error('no such node')), children: () => Promise.reject(new Error('no such node')) } };
+const sys = { vfs: { open: () => Promise.reject(new NodeNotFoundError('stub')), children: () => Promise.reject(new NodeNotFoundError('stub')) } };
 const commandAt = (url: string) => ({ access: ADMIN_ACCESS, env: { CFG_LLM_URL: url }, interrupted: false, sys }) as unknown as Command;
 const said = [{ role: 'user' as const, content: 'hej' }];
 
